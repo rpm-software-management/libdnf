@@ -163,6 +163,8 @@ Advisory::getApplicablePackages(std::vector<AdvisoryPkg> & pkglist, bool withFil
     Pool *pool = dnf_sack_get_pool(sack);
     std::unique_ptr<PackageSet> moduleExcludes(dnf_sack_get_module_excludes(sack));
 
+    dnf_sack_make_provides_ready(sack);
+
     dataiterator_init(&di, pool, 0, advisory, UPDATE_COLLECTIONLIST, 0, 0);
     while (dataiterator_step(&di)) {
         dataiterator_setpos(&di);
