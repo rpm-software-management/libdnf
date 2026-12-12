@@ -358,6 +358,24 @@ dnf_transaction_ensure_repo_list(DnfTransaction *transaction, GPtrArray *pkglist
     return TRUE;
 } CATCH_TO_GERROR(FALSE)
 
+/*
+ * dnf_transaction_may_install_untrusted:
+ *
+ * Whether @pkg may be installed without a signature from a trusted key:
+ * it comes from a repo with gpgcheck disabled or from no repo at all (a
+ * local package), and the transaction is not ONLY_TRUSTED.
+ */
+static gboolean
+dnf_transaction_may_install_untrusted(DnfTransaction *transaction, DnfPackage *pkg)
+{
+    DnfTransactionPrivate *priv = GET_PRIVATE(transaction);
+
+    if ((priv->flags & DNF_TRANSACTION_FLAG_ONLY_TRUSTED) > 0)
+        return FALSE;
+    DnfRepo *repo = dnf_package_get_repo(pkg);
+    return repo == NULL || !dnf_repo_get_gpgcheck(repo);
+}
+
 gboolean
 dnf_transaction_gpgcheck_package(DnfTransaction *transaction, DnfPackage *pkg, GError **error) try
 {
@@ -392,6 +410,11 @@ dnf_transaction_gpgcheck_package(DnfTransaction *transaction, DnfPackage *pkg, G
             return FALSE;
         }
 
+        if (dnf_transaction_may_install_untrusted(transaction, pkg)) {
+            g_clear_error(&error_local);
+            return TRUE;
+        }
+
         /* if the repo is signed this is ALWAYS an error */
         repo = dnf_package_get_repo(pkg);
         if (repo != NULL && dnf_repo_get_gpgcheck(repo)) {
@@ -408,12 +431,8 @@ dnf_transaction_gpgcheck_package(DnfTransaction *transaction, DnfPackage *pkg, G
         }
 
         /* we can only install signed packages in this mode */
-        if ((priv->flags & DNF_TRANSACTION_FLAG_ONLY_TRUSTED) > 0) {
-            g_propagate_error(error, error_local);
-            return FALSE;
-        } else {
-            g_clear_error(&error_local);
-        }
+        g_propagate_error(error, error_local);
+        return FALSE;
     }
 
     return TRUE;
@@ -452,6 +471,89 @@ dnf_transaction_check_untrusted(DnfTransaction *transaction, HyGoal goal, GError
             return FALSE;
     }
     return TRUE;
+} CATCH_TO_GERROR(FALSE)
+
+/**
+ * dnf_transaction_relax_verify_level:
+ * @transaction: Transaction
+ * @error: Error
+ *
+ * rpm >= 6.0 defaults to %_pkgverify_level "all", so rpmtsRun() rejects
+ * unsigned packages and packages signed by a key missing from the
+ * transaction keyring, even those dnf_transaction_gpgcheck_package() let
+ * through. Drop the signature requirement for exactly those elements;
+ * the others keep rpm's level. Under DNF_TRANSACTION_FLAG_ONLY_TRUSTED
+ * none qualify, as every package has already been verified against the
+ * transaction keyring.
+ *
+ * rpm before 6.0 has no per-element level. Its default level only
+ * requires digests, but if it is configured to require signatures, fail
+ * with an error saying why for a package that doesn't verify, rather
+ * than let rpmtsRun() reject it.
+ */
+static gboolean
+dnf_transaction_relax_verify_level(DnfTransaction *transaction, GError **error) try
+{
+    DnfTransactionPrivate *priv = GET_PRIVATE(transaction);
+    gboolean ret = TRUE;
+
+#ifndef HAVE_RPMTE_SETVFYLEVEL
+    if ((rpmtsVfyLevel(priv->ts) & RPMSIG_SIGNATURE_TYPE) == 0)
+        return TRUE;
+#endif
+
+    /* the element key is the filename passed to rpmtsAdd*Element() */
+    g_autoptr(GHashTable) pkg_by_filename = g_hash_table_new(g_str_hash, g_str_equal);
+    for (guint i = 0; i < priv->install->len; i++) {
+        auto pkg = static_cast< DnfPackage * >(g_ptr_array_index(priv->install, i));
+        const gchar *filename = dnf_package_get_filename(pkg);
+        if (filename != NULL)
+            g_hash_table_insert(pkg_by_filename, (gpointer) filename, pkg);
+    }
+
+    rpmtsi iter = rpmtsiInit(priv->ts);
+    rpmte te;
+    while ((te = rpmtsiNext(iter, TR_ADDED)) != NULL) {
+        auto key = static_cast< const gchar * >(rpmteKey(te));
+        DnfPackage *pkg = NULL;
+        if (key != NULL)
+            pkg = static_cast< DnfPackage * >(g_hash_table_lookup(pkg_by_filename, key));
+        if (pkg == NULL) {
+            g_set_error(error,
+                        DNF_ERROR,
+                        DNF_ERROR_INTERNAL_ERROR,
+                        _("Failed to find the package of transaction element %s"),
+                        rpmteNEVRA(te));
+            ret = FALSE;
+            break;
+        }
+        if (!dnf_transaction_may_install_untrusted(transaction, pkg))
+            continue;
+#ifdef HAVE_RPMTE_SETVFYLEVEL
+        rpmteSetVfyLevel(te, rpmteVfyLevel(te) & ~RPMSIG_SIGNATURE_TYPE);
+#else
+        /* a package signed by a trusted key passes rpm's check anyway */
+        g_autoptr(GError) error_local = NULL;
+        if (dnf_keyring_check_untrusted_file(priv->keyring, key, &error_local))
+            continue;
+        if (!g_error_matches(error_local, DNF_ERROR, DNF_ERROR_GPG_SIGNATURE_INVALID)) {
+            g_propagate_error(error, static_cast< GError * >(g_steal_pointer(&error_local)));
+        } else {
+            g_set_error(error,
+                        DNF_ERROR,
+                        DNF_ERROR_GPG_SIGNATURE_INVALID,
+                        _("package %1$s from repo %2$s has no signature from a trusted "
+                          "key, which is allowed for it, but rpm's %%_pkgverify_level "
+                          "requires one and this rpm version cannot relax it per package"),
+                        dnf_package_get_nevra(pkg),
+                        dnf_package_get_reponame(pkg));
+        }
+        ret = FALSE;
+        break;
+#endif
+    }
+    rpmtsiFree(iter);
+    return ret;
 } CATCH_TO_GERROR(FALSE)
 
 /**
@@ -1268,6 +1370,9 @@ dnf_transaction_commit(DnfTransaction *transaction, HyGoal goal, DnfState *state
         if (!ret)
             goto out;
     }
+    ret = dnf_transaction_relax_verify_level(transaction, error);
+    if (!ret)
+        goto out;
 
     /* this section done */
     ret = dnf_state_done(state, error);

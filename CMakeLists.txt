@@ -83,6 +83,18 @@ if (RPM_VERSION VERSION_GREATER_EQUAL "5.99.90")
     add_definitions(-DRPM_AUTOADDS_SUBKEYS -DRPM_HAS_KEYIDASHEX)
 endif()
 
+# rpm: check for the per-element verification level API (rpm >= 6.0)
+include(CheckSymbolExists)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_INCLUDES ${RPM_INCLUDE_DIRS})
+set(CMAKE_REQUIRED_LIBRARIES ${RPM_LDFLAGS})
+check_symbol_exists(rpmteSetVfyLevel "rpm/rpmte.h" HAVE_RPMTE_SETVFYLEVEL)
+cmake_pop_check_state()
+if(HAVE_RPMTE_SETVFYLEVEL)
+    add_definitions(-DHAVE_RPMTE_SETVFYLEVEL)
+endif()
+
 pkg_check_modules(SMARTCOLS REQUIRED smartcols)
 pkg_check_modules(SQLite3 REQUIRED sqlite3)
 
