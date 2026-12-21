@@ -269,11 +269,10 @@ class Subject(_hawkey.Subject):
         return False
 
     def nevra_possibilities(self, form=None):
-        warnings.simplefilter('always', DeprecationWarning)
         msg = "The function 'nevra_possibilities' is deprecated. " \
               "Please use 'get_nevra_possibilities' instead. The function will be removed on " \
               "2018-01-01"
-        warnings.warn(msg, DeprecationWarning)
+        warnings.warn(msg, DeprecationWarning, stacklevel=2)
         for nevra in super(Subject, self).get_nevra_possibilities(forms=form):
             yield NEVRA(nevra=nevra)
 
@@ -353,8 +352,7 @@ class Subject(_hawkey.Subject):
 class Repo(_hawkey.Repo):
 
     def __init__(self, name):
-        warnings.simplefilter('always', DeprecationWarning)
         msg = "The class hawkey.Repo is deprecated. " \
               "Please use dnf.repo.Repo instead. The class will be removed on 2019-12-31."
-        warnings.warn(msg, DeprecationWarning)
+        warnings.warn(msg, DeprecationWarning, stacklevel=2)
         super(Repo, self).__init__(name)
