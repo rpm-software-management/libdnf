@@ -25,6 +25,7 @@
 #include "hy-types.h"
 #include "sack/packageset.hpp"
 #include <array>
+#include <string>
 #include <utility>
 
 // Use 8 bytes for libsolv version (API: solv_toolversion)
