@@ -57,7 +57,15 @@ Sack---The fundamental hawkey structure
 
     `cachedir` is a string giving a path of a cache location.
 
-    `arch` is a string specifying an architecture.
+    `arch` is a string specifying an architecture. It does more than select
+    which packages are installable: libsolv builds its ``whatprovides`` index
+    only from packages whose architecture is compatible with it, so
+    :meth:`Query.filter` on ``provides`` never matches a package of a foreign
+    architecture. Loading a repository of packages built for another
+    architecture and querying it by ``provides`` therefore returns an empty
+    result, while ``name``, ``arch``, ``file`` and the dependency keys match
+    those same packages. Pass the repository's architecture here to query
+    such a repository.
 
     `rootdir` is a string giving a path to an installroot.
 
